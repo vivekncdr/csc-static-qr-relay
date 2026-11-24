@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: csc-pro-static-qr-relay
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn relay_server:app --bind 0.0.0.0:$PORT --workers 1 --threads 8
+    envVars:
+      - key: RELAY_FILE_TTL
+        value: "900"
