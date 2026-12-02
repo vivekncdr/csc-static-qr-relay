@@ -68,12 +68,13 @@ PRINT_TYPE_PAPER_MAP = {
     "id_4_grid": "A4", "id_8_grid": "A4", "pvc_card": "CR80_PVC",
     "passport_4x6_10": "4x6", "passport_4x6_8": "4x6", "joint_4x6_4": "4x6", "photo_4x6_full": "4x6",
 }
-VALID_CLEAN_MODES = {"original", "color_clean", "grayscale", "bw_scan"}
+VALID_CLEAN_MODES = {"original", "color_clean", "grayscale", "bw_scan", "dark_mode_fix"}
 CLEAN_MODE_SHORT_MAP = {
     "original": "Original Color",
     "color_clean": "Color Clean",
     "grayscale": "Grayscale B&W",
     "bw_scan": "Pure B&W Scan",
+    "dark_mode_fix": "🌙 Dark-Mode White Fix",
 }
 
 
@@ -126,6 +127,19 @@ def _sanitize_print_prefs(form_data):
 
     paper_size = str(form_data.get("paper_size", "") or "").strip() or PRINT_TYPE_PAPER_MAP.get(raw_pt, "A4")
 
+    raw_pr = str(form_data.get("page_range", "") or "").strip()
+    if not raw_pr or raw_pr.lower() in ("all", "*", "0"):
+        page_range = ""
+    elif raw_pr.lower() in ("odd", "even"):
+        page_range = raw_pr.lower()
+    else:
+        page_range = re.sub(r"[^0-9,\-\s]+", "", raw_pr).strip(" ,-")[:80]
+
+    try:
+        pdf_total_pages = max(0, min(999, int(str(form_data.get("pdf_total_pages", "0") or "0").strip())))
+    except Exception:
+        pdf_total_pages = 0
+
     return {
         "customer_name": str(form_data.get("cust_name", "") or "").strip()[:80],
         "customer_phone": str(form_data.get("cust_phone", "") or "").strip()[:20],
@@ -139,6 +153,8 @@ def _sanitize_print_prefs(form_data):
         "swap_order": swap_order,
         "copies": copies,
         "paper_size": paper_size,
+        "page_range": page_range,
+        "pdf_total_pages": pdf_total_pages,
         "customer_configured": True,
     }
 
@@ -147,7 +163,14 @@ def _format_summary(prefs):
     pt_lbl = PRINT_TYPE_LABEL_MAP.get(prefs["print_type"], prefs["print_type"])
     cm_lbl = CLEAN_MODE_SHORT_MAP.get(prefs["clean_mode"], prefs["clean_mode"])
     dup = "Both Sides (Duplex)" if prefs["duplex"] == "both" else "1-Sided"
-    parts = [pt_lbl, cm_lbl, f"{prefs['copies']}x Copy", dup]
+    parts = [pt_lbl]
+    pr = prefs.get("page_range", "")
+    tot = int(prefs.get("pdf_total_pages", 0) or 0)
+    if pr:
+        parts.append(f"Pages: {pr}" + (f"/{tot}" if tot > 1 else ""))
+    elif tot > 1:
+        parts.append(f"All {tot} Pages")
+    parts.extend([cm_lbl, f"{prefs['copies']}x Copy", dup])
     if prefs["rotation_deg"]:
         parts.append(f"Angle {prefs['rotation_deg']}°")
     return " • ".join(parts)
@@ -208,7 +231,8 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   :root {
     --bg: #0f172a; --card: #ffffff; --ink: #0f172a; --muted: #64748b;
     --border: #e2e8f0; --accent: #2563eb; --accent-soft: #eff6ff;
-    --green: #16a34a; --amber: #d97706; --danger: #dc2626;
+    --green: #16a34a; --green-soft: #dcfce7; --amber: #d97706; --amber-soft: #fef3c7;
+    --danger: #dc2626;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
   body { background: linear-gradient(180deg, #0f172a 0%, #1e293b 220px, #f1f5f9 220px, #f1f5f9 100%); color: var(--ink); min-height: 100vh; padding: 10px 10px 28px; }
@@ -229,6 +253,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   .step-num { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 0.75rem; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
   .step-hint { font-size: 0.72rem; color: var(--muted); font-weight: 600; }
 
+  /* Upload Buttons */
   .pick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
   .pick-btn { border: 2px dashed #93c5fd; background: #eff6ff; color: #1d4ed8; border-radius: 12px; padding: 13px 8px; text-align: center; font-weight: 800; font-size: 0.88rem; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; transition: 0.15s; }
   .pick-btn:active { transform: scale(0.98); background: #dbeafe; }
@@ -236,6 +261,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   .pick-btn .ico { font-size: 1.45rem; line-height: 1; }
   .pick-btn small { font-size: 0.68rem; font-weight: 600; opacity: 0.82; }
 
+  /* File Queue Chips */
   .file-list { margin-top: 10px; display: flex; flex-direction: column; gap: 7px; }
   .file-row { display: flex; align-items: center; gap: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 6px 8px; }
   .f-thumb { width: 42px; height: 42px; border-radius: 7px; object-fit: cover; background: #e2e8f0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.72rem; color: #dc2626; border: 1px solid #cbd5e1; }
@@ -244,9 +270,11 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   .f-meta { font-size: 0.69rem; color: var(--muted); margin-top: 1px; }
   .f-acts { display: flex; gap: 4px; flex-shrink: 0; }
   .mini-btn { border: 1px solid #cbd5e1; background: #fff; color: #1e293b; border-radius: 7px; padding: 5px 8px; font-size: 0.76rem; font-weight: 700; cursor: pointer; }
+  .mini-btn:active { background: #e2e8f0; }
   .mini-btn.del { color: #dc2626; border-color: #fecaca; background: #fef2f2; }
 
-  .preview-stage { background: #1e293b; border-radius: 13px; padding: 12px 10px 10px; text-align: center; }
+  /* Live Preview Stage */
+  .preview-stage { background: #1e293b; border-radius: 13px; padding: 12px 10px 10px; text-align: center; position: relative; }
   .spec-pill { display: inline-block; background: rgba(15,23,42,0.86); color: #f8fafc; border: 1px solid rgba(148,163,184,0.35); border-radius: 999px; padding: 4px 11px; font-size: 0.72rem; font-weight: 700; margin-bottom: 9px; max-width: 100%; line-height: 1.35; }
   .canvas-wrap { display: flex; justify-content: center; align-items: center; min-height: 210px; }
   #previewCanvas { max-width: 100%; max-height: 360px; border-radius: 4px; box-shadow: 0 10px 26px rgba(0,0,0,0.45); background: #fff; }
@@ -255,24 +283,29 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
 
   .preview-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
   .pctrl-btn { border: 1px solid #475569; background: #334155; color: #f8fafc; border-radius: 8px; padding: 6px 10px; font-size: 0.76rem; font-weight: 700; cursor: pointer; }
+  .pctrl-btn:active { background: #475569; }
+  .pctrl-btn.active { background: #2563eb; border-color: #60a5fa; }
   .sheet-nav { display: none; justify-content: center; align-items: center; gap: 10px; margin-top: 8px; color: #e2e8f0; font-size: 0.76rem; font-weight: 700; }
 
+  /* Quick Category Tabs & Option Chips */
   .cat-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
   .cat-tab { border: 1.5px solid #cbd5e1; background: #f8fafc; color: #334155; border-radius: 10px; padding: 8px 4px; font-size: 0.77rem; font-weight: 800; cursor: pointer; text-align: center; }
   .cat-tab.active { border-color: var(--accent); background: var(--accent-soft); color: #1d4ed8; }
 
   .layout-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-bottom: 12px; }
-  .opt-card { border: 1.5px solid #e2e8f0; background: #fff; border-radius: 10px; padding: 9px 8px; text-align: left; cursor: pointer; }
+  .opt-card { border: 1.5px solid #e2e8f0; background: #fff; border-radius: 10px; padding: 9px 8px; text-align: left; cursor: pointer; transition: 0.12s; }
   .opt-card.active { border-color: var(--accent); background: #eff6ff; box-shadow: 0 0 0 2px rgba(37,99,235,0.16); }
   .opt-card .ot { font-size: 0.79rem; font-weight: 800; color: #0f172a; line-height: 1.25; }
   .opt-card .os { font-size: 0.68rem; color: var(--muted); margin-top: 2px; line-height: 1.2; }
 
   .field-lbl { display: block; font-size: 0.78rem; font-weight: 800; color: #334155; margin: 10px 0 6px; }
   .chip-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .chip-row.four { grid-template-columns: repeat(4, 1fr); }
   .chip { border: 1.5px solid #cbd5e1; background: #fff; color: #1e293b; border-radius: 9px; padding: 8px 6px; font-size: 0.76rem; font-weight: 700; cursor: pointer; text-align: center; }
   .chip.active { border-color: var(--accent); background: #2563eb; color: #fff; }
   .chip.amber.active { border-color: #d97706; background: #d97706; color: #fff; }
 
+  /* Stepper & Toggle Row */
   .inline-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 9px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
   .inline-row .lbl { font-size: 0.8rem; font-weight: 800; color: #0f172a; }
   .inline-row .sublbl { font-size: 0.69rem; color: var(--muted); }
@@ -287,11 +320,13 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   input:checked + .slider { background-color: #16a34a; }
   input:checked + .slider:before { transform: translateX(20px); }
 
+  /* Customer Info Inputs */
   .inp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .inp { width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 9px; font-size: 0.85rem; background: #f8fafc; color: #0f172a; }
   .inp:focus { outline: none; border-color: var(--accent); background: #fff; }
   .inp.full { margin-top: 8px; }
 
+  /* Order Summary & Submit */
   .order-box { background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 0.78rem; color: #1e3a8a; line-height: 1.45; }
   .order-box b { color: #0f172a; }
   .submit-btn { width: 100%; border: none; border-radius: 12px; padding: 14px; font-size: 1rem; font-weight: 800; color: #fff; background: linear-gradient(135deg, #16a34a, #15803d); cursor: pointer; box-shadow: 0 6px 16px rgba(22,163,74,0.32); }
@@ -300,11 +335,31 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #16a34a); transition: width 0.2s; }
   .status-msg { margin-top: 10px; text-align: center; font-size: 0.85rem; font-weight: 700; min-height: 18px; }
 
+  /* Token Receipt */
   .token-card { display: none; margin-top: 12px; background: #f0fdf4; border: 2px solid #16a34a; border-radius: 14px; padding: 14px; text-align: center; }
   .token-card .tk-num { font-size: 2rem; font-weight: 900; color: #15803d; letter-spacing: 1px; margin: 4px 0; }
   .token-card .tk-sum { font-size: 0.78rem; color: #166534; background: #dcfce7; border-radius: 9px; padding: 8px; margin: 8px 0; line-height: 1.4; }
   .token-card .new-btn { margin-top: 6px; border: 1.5px solid #16a34a; background: #fff; color: #15803d; font-weight: 800; font-size: 0.84rem; padding: 8px 16px; border-radius: 9px; cursor: pointer; }
+
   .footer { text-align: center; font-size: 0.71rem; color: #64748b; margin-top: 6px; line-height: 1.45; }
+
+  /* Interactive Multi-Page PDF Picker */
+  .pdf-picker { display: none; margin-top: 11px; background: #eff6ff; border: 1.5px solid #60a5fa; border-radius: 12px; padding: 10px; }
+  .pdf-pk-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px; flex-wrap: wrap; }
+  .pdf-pk-title { font-size: 0.82rem; font-weight: 800; color: #1e3a8a; }
+  .pdf-pk-cnt { font-size: 0.72rem; font-weight: 800; background: #1d4ed8; color: #fff; border-radius: 999px; padding: 2px 9px; }
+  .pdf-presets { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .pdf-pre-btn { border: 1.5px solid #93c5fd; background: #fff; color: #1e40af; border-radius: 8px; padding: 5px 9px; font-size: 0.73rem; font-weight: 800; cursor: pointer; }
+  .pdf-pre-btn.active { background: #2563eb; border-color: #1d4ed8; color: #fff; }
+  .pdf-pg-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; max-height: 230px; overflow-y: auto; padding: 2px; }
+  .pdf-pg-card { position: relative; border: 2px solid #cbd5e1; background: #fff; border-radius: 9px; padding: 5px 4px; text-align: center; cursor: pointer; opacity: 0.56; transition: 0.12s; }
+  .pdf-pg-card.sel { border-color: #16a34a; background: #f0fdf4; opacity: 1; box-shadow: 0 2px 6px rgba(22,163,74,0.22); }
+  .pdf-pg-card img { width: 100%; height: 68px; object-fit: contain; background: #f8fafc; border-radius: 5px; display: block; margin-bottom: 3px; border: 1px solid #e2e8f0; }
+  .pdf-pg-card .pg-lbl { font-size: 0.71rem; font-weight: 800; color: #0f172a; }
+  .pdf-pg-card .pg-chk { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; background: #e2e8f0; color: #64748b; font-size: 0.68rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+  .pdf-pg-card.sel .pg-chk { background: #16a34a; color: #fff; }
+  .pdf-range-row { display: flex; align-items: center; gap: 6px; }
+  .pdf-range-row label { font-size: 0.73rem; font-weight: 800; color: #1e3a8a; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -318,6 +373,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- STEP 1: SELECT FILES -->
   <div class="card">
     <div class="step-hdr">
       <div class="step-title"><span class="step-num">1</span> Photo / PDF Select Karein</div>
@@ -325,17 +381,42 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="pick-grid">
       <label class="pick-btn cam" for="camInput">
-        <span class="ico">📷</span><span>Camera Photo</span><small>Seedha photo khichein</small>
+        <span class="ico">📷</span>
+        <span>Camera Photo</span>
+        <small>Seedha photo khichein</small>
       </label>
       <label class="pick-btn" for="galInput">
-        <span class="ico">📁</span><span>Gallery / PDF</span><small>1 ya zyada files chunein</small>
+        <span class="ico">📁</span>
+        <span>Gallery / PDF</span>
+        <small>1 ya zyada files chunein</small>
       </label>
     </div>
     <input type="file" id="camInput" accept="image/*" capture="environment" style="display:none">
     <input type="file" id="galInput" accept="image/*,.pdf" multiple style="display:none">
     <div class="file-list" id="fileList"></div>
+
+    <!-- Interactive Multi-Page PDF Picker (auto-opens whenever a PDF is selected!) -->
+    <div class="pdf-picker" id="pdfPageBox">
+      <div class="pdf-pk-hdr">
+        <span class="pdf-pk-title" id="pdfPickerTitle">📄 PDF Pages Chunein</span>
+        <span class="pdf-pk-cnt" id="pdfSelectedBadge">All Pages</span>
+      </div>
+      <div class="pdf-presets" id="pdfPresetsRow">
+        <button type="button" class="pdf-pre-btn active" data-pre="all" onclick="applyPdfPreset('all')">✅ All Pages</button>
+        <button type="button" class="pdf-pre-btn" data-pre="p1" onclick="applyPdfPreset('p1')">📄 Sirf Page 1</button>
+        <button type="button" class="pdf-pre-btn" data-pre="p12" onclick="applyPdfPreset('p12')">📑 Page 1–2</button>
+        <button type="button" class="pdf-pre-btn" data-pre="odd" onclick="applyPdfPreset('odd')">🔢 Odd</button>
+        <button type="button" class="pdf-pre-btn" data-pre="even" onclick="applyPdfPreset('even')">🔢 Even</button>
+      </div>
+      <div class="pdf-pg-grid" id="pdfPageGrid"></div>
+      <div class="pdf-range-row">
+        <label for="pdfRangeInp">Custom Pages:</label>
+        <input type="text" id="pdfRangeInp" class="inp" style="padding:6px 9px;font-size:0.8rem;" placeholder="All (ya likhein: 1  |  1-2  |  1,3-4)" oninput="onPdfRangeInput()">
+      </div>
+    </div>
   </div>
 
+  <!-- STEP 2: LIVE PRINT PREVIEW -->
   <div class="card">
     <div class="step-hdr">
       <div class="step-title"><span class="step-num">2</span> Live Print Preview</div>
@@ -364,16 +445,19 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- STEP 3: PRINT OPTIONS -->
   <div class="card">
     <div class="step-hdr">
       <div class="step-title"><span class="step-num">3</span> Print Size, Layout &amp; Quality</div>
       <span class="step-hint">Operator baad mein bhi edit kar sakta hai</span>
     </div>
+
     <div class="cat-tabs">
       <button type="button" class="cat-tab active" data-cat="doc" onclick="selectCat('doc')">📄 A4 Docs</button>
       <button type="button" class="cat-tab" data-cat="id" onclick="selectCat('id')">🪪 ID &amp; PVC</button>
       <button type="button" class="cat-tab" data-cat="photo" onclick="selectCat('photo')">📸 Photos 4×6</button>
     </div>
+
     <div class="layout-grid" id="layoutGrid"></div>
 
     <span class="field-lbl">🎨 Color / B&amp;W Mode</span>
@@ -383,6 +467,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
       <button type="button" class="chip" data-cm="grayscale" onclick="setCleanMode('grayscale')">🖨 Grayscale B&amp;W</button>
       <button type="button" class="chip" data-cm="bw_scan" onclick="setCleanMode('bw_scan')">⬛ Pure B&amp;W Scan</button>
     </div>
+    <button type="button" class="chip" data-cm="dark_mode_fix" onclick="setCleanMode('dark_mode_fix')" style="width:100%;margin-top:6px;">🌙 Dark-Mode Screenshot Fix (Black → White Paper)</button>
 
     <span class="field-lbl">📑 Print Sides (Front / Back)</span>
     <div class="chip-row">
@@ -391,7 +476,10 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="inline-row">
-      <div><div class="lbl">🔢 Copies (Kitni Copy Chahiye)</div><div class="sublbl">1 se 50 tak set karein</div></div>
+      <div>
+        <div class="lbl">🔢 Copies (Kitni Copy Chahiye)</div>
+        <div class="sublbl">1 se 50 tak set karein</div>
+      </div>
       <div class="stepper">
         <button type="button" class="step-b" onclick="stepCopies(-1)">−</button>
         <input type="number" id="copiesVal" class="step-val" value="1" min="1" max="50" readonly>
@@ -400,11 +488,18 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="inline-row">
-      <div><div class="lbl">✂️ Auto-Crop Camera Photo</div><div class="sublbl">Extra table / background apne aap hatayega</div></div>
-      <label class="switch"><input type="checkbox" id="autoCropChk" checked onchange="renderPreview()"><span class="slider"></span></label>
+      <div>
+        <div class="lbl">✂️ Auto-Crop Camera Photo</div>
+        <div class="sublbl">Extra table / background apne aap hatayega</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="autoCropChk" checked onchange="renderPreview()">
+        <span class="slider"></span>
+      </label>
     </div>
   </div>
 
+  <!-- STEP 4: CUSTOMER DETAILS & UPLOAD -->
   <div class="card">
     <div class="step-hdr">
       <div class="step-title"><span class="step-num">4</span> Details &amp; Send to Counter</div>
@@ -415,10 +510,13 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
       <input type="tel" id="custPhone" class="inp" placeholder="Mobile No. (Bill ke liye)" maxlength="15">
     </div>
     <input type="text" id="custNote" class="inp full" placeholder="Koi special note? (jaise: Page 2-3 only / Lamination)" maxlength="200">
+
     <div class="order-box" id="orderSummaryBox" style="margin-top:10px"></div>
+
     <button type="button" id="submitBtn" class="submit-btn" onclick="uploadFiles()">🚀 Counter par Print Bhejein</button>
     <div class="progress-wrap" id="progWrap"><div class="progress-bar" id="progBar"></div></div>
     <div class="status-msg" id="statusMsg"></div>
+
     <div class="token-card" id="tokenCard">
       <div style="font-size:0.86rem;font-weight:800;color:#166534;">✅ Print Order Counter par Pahunch Gaya!</div>
       <div class="tk-num" id="tokenNum">TOKEN #---</div>
@@ -429,13 +527,15 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   </div>
 
   <div class="footer">
-    🔒 100% Private 4G/5G Direct Relay • Counter download hote hi cloud se auto-delete.<br>
+    🔒 100% Private Direct Print • Sabhi files 1 ghante mein auto-delete ho jaati hain.<br>
     __SHOP_ADDRESS__
   </div>
 </div>
 
 <script>
 const UPLOAD_ENDPOINT = "__UPLOAD_ENDPOINT__";
+const PDF_PREVIEW_ENDPOINT = "__PDF_PREVIEW_ENDPOINT__";
+
 const LAYOUTS = {
   doc: [
     { id: "a4_fit",       title: "📄 A4 Fit (1 / Page)",      sub: "Standard A4 Portrait",      paper: "A4" },
@@ -459,47 +559,400 @@ const LAYOUTS = {
     { id: "photo_4x6_full",  title: "🖼 4×6\" Full Photo",    sub: "1 bada 4×6\" photo print",  paper: "4x6" }
   ]
 };
-const CLEAN_LABELS = { original: "🎨 Original Color", color_clean: "✨ Color Clean", grayscale: "🖨 Grayscale B&W", bw_scan: "⬛ Pure B&W Scan" };
-let state = { cat: "doc", printType: "a4_fit", cleanMode: "original", duplex: "single", globalRot: 0, copies: 1, sheetIdx: 0, items: [] };
 
-function findLayoutObj(id) { for (const k of Object.keys(LAYOUTS)) { const f = LAYOUTS[k].find(x => x.id === id); if (f) return f; } return LAYOUTS.doc[0]; }
+const CLEAN_LABELS = {
+  original: "🎨 Original Color",
+  color_clean: "✨ Color Clean",
+  grayscale: "🖨 Grayscale B&W",
+  bw_scan: "⬛ Pure B&W Scan",
+  dark_mode_fix: "🌙 Dark-Mode White Fix"
+};
+
+let state = {
+  cat: "doc",
+  printType: "a4_fit",
+  cleanMode: "original",
+  duplex: "single",
+  globalRot: 0,
+  copies: 1,
+  sheetIdx: 0,
+  pageRange: "",       // "" = All pages, else e.g. "1", "1-2", "1,4"
+  pdfTotalPages: 0,
+  pdfPreset: "all",
+  items: [] // { file, name, size, isPdf, img, thumbUrl, rot, pageCount, pdfThumbs:{1:Image}, pdfLocked }
+};
+
+function findLayoutObj(id) {
+  for (const k of Object.keys(LAYOUTS)) {
+    const f = LAYOUTS[k].find(x => x.id === id);
+    if (f) return f;
+  }
+  return LAYOUTS.doc[0];
+}
+
 function selectCat(cat) {
   state.cat = cat;
   document.querySelectorAll('.cat-tab').forEach(b => b.classList.toggle('active', b.dataset.cat === cat));
   const curList = LAYOUTS[cat] || LAYOUTS.doc;
-  if (!curList.some(x => x.id === state.printType)) state.printType = curList[0].id;
-  renderLayoutCards(); state.sheetIdx = 0; renderPreview();
+  if (!curList.some(x => x.id === state.printType)) {
+    state.printType = curList[0].id;
+  }
+  renderLayoutCards();
+  state.sheetIdx = 0;
+  renderPreview();
 }
+
 function renderLayoutCards() {
+  const grid = document.getElementById('layoutGrid');
   const list = LAYOUTS[state.cat] || LAYOUTS.doc;
-  document.getElementById('layoutGrid').innerHTML = list.map(o =>
-    `<button type="button" class="opt-card ${o.id === state.printType ? 'active' : ''}" onclick="setPrintType('${o.id}')"><div class="ot">${o.title}</div><div class="os">${o.sub}</div></button>`
-  ).join('');
+  grid.innerHTML = list.map(o => `
+    <button type="button" class="opt-card ${o.id === state.printType ? 'active' : ''}" onclick="setPrintType('${o.id}')">
+      <div class="ot">${o.title}</div>
+      <div class="os">${o.sub}</div>
+    </button>
+  `).join('');
 }
-function setPrintType(id) { state.printType = id; state.sheetIdx = 0; renderLayoutCards(); renderPreview(); }
-function setCleanMode(cm) { state.cleanMode = cm; document.querySelectorAll('[data-cm]').forEach(b => b.classList.toggle('active', b.dataset.cm === cm)); renderPreview(); }
-function setDuplex(d) { state.duplex = d; document.querySelectorAll('[data-dup]').forEach(b => b.classList.toggle('active', b.dataset.dup === d)); renderPreview(); }
-function stepCopies(delta) { state.copies = Math.max(1, Math.min(50, state.copies + delta)); document.getElementById('copiesVal').value = state.copies; updateSummaryUI(); }
-function rotateAll(delta) { state.globalRot = (state.globalRot + delta + 360) % 360; document.getElementById('angleBadgeBtn').textContent = `Angle: ${state.globalRot}°`; renderPreview(); }
-function rotateItem(idx) { if (!state.items[idx]) return; state.items[idx].rot = (state.items[idx].rot + 90) % 360; renderFileList(); renderPreview(); }
-function swapFirstTwo() { if (state.items.length < 2) return; const t = state.items[0]; state.items[0] = state.items[1]; state.items[1] = t; renderFileList(); renderPreview(); }
-function removeItem(idx) { const it = state.items[idx]; if (it && it.thumbUrl) { try { URL.revokeObjectURL(it.thumbUrl); } catch(e) {} } state.items.splice(idx, 1); state.sheetIdx = 0; renderFileList(); renderPreview(); }
+
+function setPrintType(id) {
+  state.printType = id;
+  state.sheetIdx = 0;
+  renderLayoutCards();
+  renderPreview();
+}
+
+function setCleanMode(cm) {
+  state.cleanMode = cm;
+  document.querySelectorAll('[data-cm]').forEach(b => b.classList.toggle('active', b.dataset.cm === cm));
+  renderPreview();
+}
+
+function setDuplex(d) {
+  state.duplex = d;
+  document.querySelectorAll('[data-dup]').forEach(b => b.classList.toggle('active', b.dataset.dup === d));
+  renderPreview();
+}
+
+function stepCopies(delta) {
+  state.copies = Math.max(1, Math.min(50, state.copies + delta));
+  document.getElementById('copiesVal').value = state.copies;
+  updateSummaryUI();
+}
+
+function rotateAll(delta) {
+  state.globalRot = (state.globalRot + delta + 360) % 360;
+  document.getElementById('angleBadgeBtn').textContent = `Angle: ${state.globalRot}°`;
+  renderPreview();
+}
+
+function rotateItem(idx) {
+  if (!state.items[idx]) return;
+  state.items[idx].rot = (state.items[idx].rot + 90) % 360;
+  renderFileList();
+  renderPreview();
+}
+
+function swapFirstTwo() {
+  if (state.items.length < 2) return;
+  const tmp = state.items[0];
+  state.items[0] = state.items[1];
+  state.items[1] = tmp;
+  renderFileList();
+  renderPreview();
+}
+
+function removeItem(idx) {
+  const it = state.items[idx];
+  if (it && it.thumbUrl) { try { URL.revokeObjectURL(it.thumbUrl); } catch(e) {} }
+  state.items.splice(idx, 1);
+  state.sheetIdx = 0;
+  recomputePdfMeta();
+  renderFileList();
+  renderPdfPicker();
+  renderPreview();
+}
+
+function parsePageRangeJS(rangeStr, total) {
+  total = Math.max(0, total || 0);
+  if (total <= 0) return [];
+  const s = String(rangeStr || '').trim().toLowerCase();
+  if (!s || s === 'all' || s === '*') {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  if (s === 'odd') {
+    const o = []; for (let i = 1; i <= total; i += 2) o.push(i); return o.length ? o : [1];
+  }
+  if (s === 'even') {
+    const e = []; for (let i = 2; i <= total; i += 2) e.push(i); return e.length ? e : [1];
+  }
+  const set = new Set();
+  for (const part of s.split(',')) {
+    const tok = part.trim(); if (!tok) continue;
+    if (tok.includes('-')) {
+      const bits = tok.split('-').map(x => parseInt(x.trim(), 10)).filter(n => !isNaN(n));
+      if (bits.length >= 2) {
+        const a = Math.min(bits[0], bits[1]), b = Math.max(bits[0], bits[1]);
+        for (let p = Math.max(1, a); p <= Math.min(total, b); p++) set.add(p);
+      } else if (bits.length === 1 && bits[0] >= 1 && bits[0] <= total) set.add(bits[0]);
+    } else {
+      const p = parseInt(tok, 10);
+      if (!isNaN(p) && p >= 1 && p <= total) set.add(p);
+    }
+  }
+  if (!set.size) return Array.from({ length: total }, (_, i) => i + 1);
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+function formatPagesCompact(pagesArr, total) {
+  if (!pagesArr || !pagesArr.length || (total > 0 && pagesArr.length === total)) return '';
+  const sorted = [...new Set(pagesArr)].sort((a, b) => a - b);
+  const ranges = [];
+  let start = sorted[0], prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) { prev = sorted[i]; }
+    else { ranges.push(start === prev ? `${start}` : `${start}-${prev}`); start = prev = sorted[i]; }
+  }
+  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return ranges.join(',');
+}
+
+async function detectPdfPageCountLocal(file) {
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const dec = new TextDecoder('latin1');
+    const txt = dec.decode(bytes);
+    const locked = /\/Encrypt\b/.test(txt);
+    let maxCount = 0;
+    const pagesTreeRe = /\/Type\s*\/Pages\b[\s\S]{0,240}?\/Count\s+(\d+)/g;
+    let m;
+    while ((m = pagesTreeRe.exec(txt)) !== null) {
+      const n = parseInt(m[1], 10);
+      if (n > maxCount && n <= 2000) maxCount = n;
+    }
+    const countBeforeRe = /\/Count\s+(\d+)[\s\S]{0,160}?\/Type\s*\/Pages\b/g;
+    while ((m = countBeforeRe.exec(txt)) !== null) {
+      const n = parseInt(m[1], 10);
+      if (n > maxCount && n <= 2000) maxCount = n;
+    }
+    const pageMatches = txt.match(/\/Type\s*\/Page(?![A-Za-z])/g);
+    const pageObjs = pageMatches ? pageMatches.length : 0;
+    let count = Math.max(maxCount, pageObjs);
+
+    // Fallback for PDF 1.5+ compressed ObjStm streams using browser native DecompressionStream
+    if (count === 0 && typeof DecompressionStream !== 'undefined' && /\/ObjStm\b/.test(txt)) {
+      const allCounts = [];
+      const stRe = /stream\r?\n/g;
+      let sm, tries = 0;
+      while ((sm = stRe.exec(txt)) !== null && tries < 24) {
+        tries++;
+        const startIdx = sm.index + sm[0].length;
+        const endIdx = txt.indexOf('endstream', startIdx);
+        if (endIdx <= startIdx || endIdx - startIdx > 250000) continue;
+        try {
+          const slice = bytes.subarray(startIdx, endIdx);
+          const ds = new DecompressionStream('deflate');
+          const out = await new Response(new Blob([slice]).stream().pipeThrough(ds)).text();
+          const cm = out.match(/\/Count\s+(\d+)/g);
+          if (cm) cm.forEach(s => { const n = parseInt(s.replace(/\D/g, ''), 10); if (n > 0 && n <= 2000) allCounts.push(n); });
+        } catch (e) {}
+      }
+      if (allCounts.length) count = Math.max(...allCounts);
+    }
+    return { count: Math.max(count, 1), detected: count > 0, locked };
+  } catch (e) {
+    return { count: 1, detected: false, locked: false };
+  }
+}
+
+function fetchPdfThumbnailsFromServer(item) {
+  if (!PDF_PREVIEW_ENDPOINT || !item || !item.isPdf || item.size > 28 * 1024 * 1024) return;
+  const fd = new FormData();
+  fd.append('file', item.file, item.name);
+  fetch(PDF_PREVIEW_ENDPOINT, { method: 'POST', body: fd })
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      if (!data || !data.ok) return;
+      if (data.page_count > 0) {
+        item.pageCount = data.page_count;
+        item.pageDetected = true;
+      }
+      if (data.locked) item.pdfLocked = true;
+      if (Array.isArray(data.thumbs)) {
+        item.pdfThumbUrls = {};
+        item.pdfThumbImgs = {};
+        for (const t of data.thumbs) {
+          item.pdfThumbUrls[t.page] = t.data_url;
+          const im = new Image();
+          im.onload = () => { item.pdfThumbImgs[t.page] = im; renderPreview(); };
+          im.src = t.data_url;
+        }
+      }
+      recomputePdfMeta();
+      renderFileList();
+      renderPdfPicker();
+      renderPreview();
+    })
+    .catch(() => {});
+}
+
+function getPrimaryPdfItem() {
+  return state.items.find(it => it.isPdf) || null;
+}
+
+function recomputePdfMeta() {
+  const pdf = getPrimaryPdfItem();
+  if (!pdf) {
+    state.pdfTotalPages = 0;
+    state.pageRange = '';
+    state.pdfPreset = 'all';
+    const inp = document.getElementById('pdfRangeInp');
+    if (inp) inp.value = '';
+    return;
+  }
+  state.pdfTotalPages = pdf.pageCount || 1;
+}
+
+function renderPdfPicker() {
+  const box = document.getElementById('pdfPageBox');
+  const pdf = getPrimaryPdfItem();
+  if (!pdf) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'block';
+  const total = pdf.pageCount || 1;
+  const selPages = parsePageRangeJS(state.pageRange, total);
+  const selSet = new Set(selPages);
+
+  const lockNote = pdf.pdfLocked ? ' • 🔒 Locked' : '';
+  document.getElementById('pdfPickerTitle').textContent =
+    total > 1 ? `📄 PDF Pages Chunein (${total} Pages${lockNote})` : `📄 PDF Page Option (${total} Page${lockNote})`;
+  document.getElementById('pdfSelectedBadge').textContent =
+    selPages.length === total ? `All (${total} Pages)` : `${selPages.length} / ${total} Selected`;
+
+  // Show/hide 1-2 / Odd / Even buttons meaningfully
+  document.querySelectorAll('#pdfPresetsRow .pdf-pre-btn').forEach(b => {
+    const k = b.dataset.pre;
+    if (k === 'p12' || k === 'odd' || k === 'even') b.style.display = total >= 2 ? 'inline-block' : 'none';
+    if (k === 'p1') b.style.display = total >= 2 ? 'inline-block' : 'none';
+    b.classList.toggle('active', k === state.pdfPreset);
+  });
+
+  const grid = document.getElementById('pdfPageGrid');
+  if (total <= 1) {
+    grid.style.display = 'none';
+  } else {
+    grid.style.display = 'grid';
+    const showMax = Math.min(total, 32);
+    let html = '';
+    for (let p = 1; p <= showMax; p++) {
+      const isSel = selSet.has(p);
+      const tUrl = pdf.pdfThumbUrls && pdf.pdfThumbUrls[p];
+      const imgTag = tUrl ? `<img src="${tUrl}" alt="P${p}">` : '';
+      html += `<div class="pdf-pg-card ${isSel ? 'sel' : ''}" onclick="togglePdfPage(${p})">
+        <span class="pg-chk">${isSel ? '✓' : ''}</span>
+        ${imgTag}
+        <div class="pg-lbl">Page ${p}</div>
+      </div>`;
+    }
+    if (total > showMax) {
+      html += `<div style="grid-column:1/-1;font-size:0.71rem;color:#475569;text-align:center;">+ ${total - showMax} more pages — neeche Custom Pages mein likhein (jaise: 1-5, 20-25)</div>`;
+    }
+    grid.innerHTML = html;
+  }
+}
+
+function applyPdfPreset(pre) {
+  const pdf = getPrimaryPdfItem();
+  if (!pdf) return;
+  const total = pdf.pageCount || 1;
+  state.pdfPreset = pre;
+  if (pre === 'all') state.pageRange = '';
+  else if (pre === 'p1') state.pageRange = '1';
+  else if (pre === 'p12') state.pageRange = total >= 2 ? '1-2' : '1';
+  else if (pre === 'odd') state.pageRange = 'odd';
+  else if (pre === 'even') state.pageRange = 'even';
+  document.getElementById('pdfRangeInp').value = state.pageRange;
+  state.sheetIdx = 0;
+  renderPdfPicker();
+  renderPreview();
+}
+
+function togglePdfPage(pNum) {
+  const pdf = getPrimaryPdfItem();
+  if (!pdf) return;
+  const total = pdf.pageCount || 1;
+  const cur = new Set(parsePageRangeJS(state.pageRange, total));
+  if (cur.has(pNum)) {
+    if (cur.size <= 1) return; // keep at least 1 page selected!
+    cur.delete(pNum);
+  } else {
+    cur.add(pNum);
+  }
+  const arr = Array.from(cur).sort((a, b) => a - b);
+  state.pageRange = formatPagesCompact(arr, total);
+  state.pdfPreset = state.pageRange === '' ? 'all' : (state.pageRange === '1' ? 'p1' : 'custom');
+  document.getElementById('pdfRangeInp').value = state.pageRange;
+  state.sheetIdx = 0;
+  renderPdfPicker();
+  renderPreview();
+}
+
+function onPdfRangeInput() {
+  const raw = document.getElementById('pdfRangeInp').value.trim();
+  state.pageRange = raw.toLowerCase() === 'all' ? '' : raw;
+  state.pdfPreset = state.pageRange === '' ? 'all' : 'custom';
+  state.sheetIdx = 0;
+  renderPdfPicker();
+  renderPreview();
+}
+
 function addPickedFiles(fileList) {
-  for (const f of Array.from(fileList || [])) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  for (const f of files) {
     if (state.items.length >= 25) break;
     const isPdf = (f.type === 'application/pdf') || f.name.toLowerCase().endsWith('.pdf');
-    const item = { file: f, name: f.name || 'photo.jpg', size: f.size, isPdf, img: null, thumbUrl: '', rot: 0 };
+    const item = {
+      file: f, name: f.name || 'photo.jpg', size: f.size, isPdf,
+      img: null, thumbUrl: '', rot: 0,
+      pageCount: 1, pageDetected: !isPdf, pdfLocked: false, pdfThumbUrls: {}, pdfThumbImgs: {}
+    };
     if (!isPdf) {
-      const url = URL.createObjectURL(f); item.thumbUrl = url;
-      const im = new Image(); im.onload = () => { item.img = im; renderPreview(); }; im.src = url;
+      const url = URL.createObjectURL(f);
+      item.thumbUrl = url;
+      const im = new Image();
+      im.onload = () => { item.img = im; renderPreview(); };
+      im.src = url;
+    } else {
+      detectPdfPageCountLocal(f).then(info => {
+        if (!item.pageDetected || info.count > item.pageCount) {
+          item.pageCount = info.count;
+          item.pageDetected = info.detected;
+        }
+        item.pdfLocked = info.locked;
+        recomputePdfMeta();
+        renderFileList();
+        renderPdfPicker();
+        renderPreview();
+      });
+      fetchPdfThumbnailsFromServer(item);
     }
     state.items.push(item);
   }
-  renderFileList(); renderPreview();
+  recomputePdfMeta();
+  renderFileList();
+  renderPdfPicker();
+  renderPreview();
 }
+
 document.getElementById('camInput').addEventListener('change', e => { addPickedFiles(e.target.files); e.target.value = ''; });
 document.getElementById('galInput').addEventListener('change', e => { addPickedFiles(e.target.files); e.target.value = ''; });
-function escHtml(s) { return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
 function renderFileList() {
   const box = document.getElementById('fileList');
   document.getElementById('fileCountHint').textContent = `${state.items.length} file${state.items.length === 1 ? '' : 's'}`;
@@ -508,144 +961,387 @@ function renderFileList() {
   box.innerHTML = state.items.map((it, i) => {
     const kb = Math.max(1, Math.round(it.size / 1024));
     const szTxt = kb >= 1024 ? (kb/1024).toFixed(1) + ' MB' : kb + ' KB';
-    const roleTag = (state.items.length === 2 && (state.printType.startsWith('id_') || state.printType === 'pvc_card')) ? (i === 0 ? ' • FRONT' : ' • BACK') : ` • #${i+1}`;
+    const roleTag = it.isPdf
+      ? ` • ${it.pageCount || 1} Page${(it.pageCount || 1) > 1 ? 's' : ''}`
+      : ((state.items.length === 2 && (state.printType.startsWith('id_') || state.printType === 'pvc_card'))
+        ? (i === 0 ? ' • FRONT' : ' • BACK') : ` • #${i+1}`);
     const rotTxt = it.rot ? ` • ↻${it.rot}°` : '';
-    const thumb = it.isPdf ? `<div class="f-thumb">PDF</div>` : `<img class="f-thumb" src="${it.thumbUrl}" style="transform:rotate(${it.rot}deg)">`;
-    return `<div class="file-row">${thumb}<div class="f-info"><div class="f-name">${escHtml(it.name)}</div><div class="f-meta">${szTxt}${roleTag}${rotTxt}</div></div><div class="f-acts"><button type="button" class="mini-btn" onclick="rotateItem(${i})">↻90°</button><button type="button" class="mini-btn del" onclick="removeItem(${i})">✕</button></div></div>`;
+    const thumb = it.isPdf
+      ? `<div class="f-thumb">PDF</div>`
+      : `<img class="f-thumb" src="${it.thumbUrl}" style="transform:rotate(${it.rot}deg)">`;
+    return `<div class="file-row">
+      ${thumb}
+      <div class="f-info">
+        <div class="f-name">${escHtml(it.name)}</div>
+        <div class="f-meta">${szTxt}${roleTag}${rotTxt}</div>
+      </div>
+      <div class="f-acts">
+        <button type="button" class="mini-btn" title="Rotate 90°" onclick="rotateItem(${i})">↻90°</button>
+        <button type="button" class="mini-btn del" title="Remove" onclick="removeItem(${i})">✕</button>
+      </div>
+    </div>`;
   }).join('');
 }
-function changePreviewSheet(delta) { const s = buildSheetGroups(); if (!s.length) return; state.sheetIdx = (state.sheetIdx + delta + s.length) % s.length; renderPreview(); }
+
+function changePreviewSheet(delta) {
+  const sheets = buildSheetGroups();
+  if (!sheets.length) return;
+  state.sheetIdx = (state.sheetIdx + delta + sheets.length) % sheets.length;
+  renderPreview();
+}
+
+function getExpandedPreviewItems() {
+  const out = [];
+  for (const it of state.items) {
+    if (it.isPdf) {
+      const total = it.pageCount || 1;
+      const selPages = parsePageRangeJS(state.pageRange, total);
+      for (const pNum of selPages) {
+        const thumbIm = (it.pdfThumbImgs && it.pdfThumbImgs[pNum]) || null;
+        out.push({
+          name: it.name,
+          isPdf: !thumbIm,
+          img: thumbIm,
+          rot: it.rot || 0,
+          pdfPageNum: pNum,
+          pdfPageTotal: total
+        });
+      }
+    } else {
+      out.push(it);
+    }
+  }
+  return out;
+}
+
 function buildSheetGroups() {
-  const items = state.items; if (!items.length) return [];
+  const items = getExpandedPreviewItems();
+  if (!items.length) return [];
   const pt = state.printType;
-  if (pt === 'a4_2up') { if (items.length === 1) return [[items[0], items[0]]]; const g = []; for (let i = 0; i < items.length; i += 2) g.push(items.slice(i, i + 2)); return g; }
-  if (pt === 'a4_4up') { if (items.length === 1) return [[items[0], items[0], items[0], items[0]]]; if (items.length === 2) return [[items[0], items[1], items[0], items[1]]]; const g = []; for (let i = 0; i < items.length; i += 4) g.push(items.slice(i, i + 4)); return g; }
-  if (pt === 'id_front_back_side' || pt === 'id_front_back_top' || pt === 'pvc_card') { const g = []; for (let i = 0; i < items.length; i += 2) g.push(items.slice(i, i + 2)); return g; }
-  if (pt === 'id_4_grid' || pt === 'id_8_grid') return [items];
+  if (pt === 'a4_2up') {
+    if (items.length === 1) return [[items[0], items[0]]];
+    const g = [];
+    for (let i = 0; i < items.length; i += 2) g.push(items.slice(i, i + 2));
+    return g;
+  }
+  if (pt === 'a4_4up') {
+    if (items.length === 1) return [[items[0], items[0], items[0], items[0]]];
+    if (items.length === 2) return [[items[0], items[1], items[0], items[1]]];
+    const g = [];
+    for (let i = 0; i < items.length; i += 4) g.push(items.slice(i, i + 4));
+    return g;
+  }
+  if (pt === 'id_front_back_side' || pt === 'id_front_back_top' || pt === 'pvc_card') {
+    const g = [];
+    for (let i = 0; i < items.length; i += 2) g.push(items.slice(i, i + 2));
+    return g;
+  }
+  if (pt === 'id_4_grid' || pt === 'id_8_grid') {
+    return [items];
+  }
+  // Single-per-sheet or photo sheet
   return items.map(it => [it]);
 }
+
 function drawItemInRect(ctx, item, x, y, w, h, mode) {
+  // mode: 'fit' | 'cover' | 'fill'
   const totalRot = ((item.rot || 0) + state.globalRot) % 360;
-  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
   if (item.isPdf || !item.img) {
-    ctx.translate(x + w/2, y + h/2); ctx.rotate(totalRot * Math.PI / 180);
-    const rw = (totalRot % 180 === 90) ? h : w, rh = (totalRot % 180 === 90) ? w : h;
-    ctx.fillStyle = (state.cleanMode === 'bw_scan' || state.cleanMode === 'grayscale') ? '#f1f5f9' : '#fef2f2';
+    // Crisp styled PDF / loading placeholder tile (rotates with angle!)
+    ctx.translate(x + w/2, y + h/2);
+    ctx.rotate(totalRot * Math.PI / 180);
+    const rw = (totalRot % 180 === 90) ? h : w;
+    const rh = (totalRot % 180 === 90) ? w : h;
+    ctx.fillStyle = state.cleanMode === 'bw_scan' || state.cleanMode === 'grayscale' ? '#f1f5f9' : '#fef2f2';
     ctx.fillRect(-rw/2 + 2, -rh/2 + 2, rw - 4, rh - 4);
-    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5; ctx.strokeRect(-rw/2 + 2, -rh/2 + 2, rw - 4, rh - 4);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(-rw/2 + 2, -rh/2 + 2, rw - 4, rh - 4);
     ctx.fillStyle = (state.cleanMode === 'bw_scan' || state.cleanMode === 'grayscale') ? '#1e293b' : '#dc2626';
-    ctx.font = `bold ${Math.max(11, Math.min(20, rw * 0.14))}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(item.isPdf ? '📄 PDF' : '⏳', 0, -rh * 0.12);
-    ctx.fillStyle = '#334155'; ctx.font = `600 ${Math.max(9, Math.min(13, rw * 0.075))}px system-ui`;
-    ctx.fillText(item.name.length > 20 ? item.name.slice(0, 18) + '…' : item.name, 0, rh * 0.08);
-    ctx.fillStyle = '#cbd5e1'; for (let li = 0; li < 3; li++) ctx.fillRect(-rw * 0.3, rh * (0.2 + li * 0.07), rw * (0.6 - li * 0.08), 3);
-    ctx.restore(); return;
+    ctx.font = `bold ${Math.max(11, Math.min(20, rw * 0.14))}px system-ui`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pdfBadge = item.pdfPageNum ? `📄 PDF — Page ${item.pdfPageNum} / ${item.pdfPageTotal || 1}` : '📄 PDF';
+    ctx.fillText(item.isPdf ? pdfBadge : '⏳', 0, -rh * 0.12);
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 ${Math.max(9, Math.min(13, rw * 0.075))}px system-ui`;
+    const shortN = item.name.length > 20 ? item.name.slice(0, 18) + '…' : item.name;
+    ctx.fillText(shortN, 0, rh * 0.08);
+    // Simulated document lines
+    ctx.fillStyle = '#cbd5e1';
+    for (let li = 0; li < 3; li++) {
+      ctx.fillRect(-rw * 0.3, rh * (0.2 + li * 0.07), rw * (0.6 - li * 0.08), 3);
+    }
+    ctx.restore();
+    return;
   }
-  const im = item.img, rot90 = (totalRot % 180 === 90);
-  const effW = rot90 ? im.naturalHeight : im.naturalWidth, effH = rot90 ? im.naturalWidth : im.naturalHeight;
+
+  const im = item.img;
+  const rot90 = (totalRot % 180 === 90);
+  const effW = rot90 ? im.naturalHeight : im.naturalWidth;
+  const effH = rot90 ? im.naturalWidth : im.naturalHeight;
+
   let drawW, drawH;
-  if (mode === 'fill') { drawW = w; drawH = h; }
-  else if (mode === 'cover') { const sc = Math.max(w / effW, h / effH); drawW = effW * sc; drawH = effH * sc; }
-  else { const sc = Math.min(w / effW, h / effH); drawW = effW * sc; drawH = effH * sc; }
-  ctx.translate(x + w/2, y + h/2); ctx.rotate(totalRot * Math.PI / 180);
-  const iw = rot90 ? drawH : drawW, ih = rot90 ? drawW : drawH;
-  ctx.drawImage(im, -iw/2, -ih/2, iw, ih); ctx.restore();
+  if (mode === 'fill') {
+    drawW = w; drawH = h;
+  } else if (mode === 'cover') {
+    const sc = Math.max(w / effW, h / effH);
+    drawW = effW * sc; drawH = effH * sc;
+  } else {
+    const sc = Math.min(w / effW, h / effH);
+    drawW = effW * sc; drawH = effH * sc;
+  }
+
+  ctx.translate(x + w/2, y + h/2);
+  ctx.rotate(totalRot * Math.PI / 180);
+  const iw = rot90 ? drawH : drawW;
+  const ih = rot90 ? drawW : drawH;
+  ctx.drawImage(im, -iw/2, -ih/2, iw, ih);
+  ctx.restore();
 }
+
 function applyCanvasColorFilter(canvas, ctx, cleanMode) {
   if (cleanMode === 'original') return;
   try {
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height), d = imgData.data;
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = imgData.data;
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], g = d[i+1], b = d[i+2];
-      if (cleanMode === 'grayscale') { let v = 0.299*r + 0.587*g + 0.114*b; v = Math.min(255, Math.max(0, (v-128)*1.15 + 134)); d[i]=d[i+1]=d[i+2]=v; }
-      else if (cleanMode === 'bw_scan') { let v = 0.299*r + 0.587*g + 0.114*b; v = v > 158 ? 255 : (v < 92 ? 12 : Math.min(255, Math.max(0, (v-125)*3.1 + 128))); d[i]=d[i+1]=d[i+2]=v; }
-      else if (cleanMode === 'color_clean') { d[i]=Math.min(255,Math.max(0,(r-122)*1.10+132)); d[i+1]=Math.min(255,Math.max(0,(g-122)*1.10+132)); d[i+2]=Math.min(255,Math.max(0,(b-122)*1.10+132)); }
+      if (cleanMode === 'grayscale') {
+        let v = 0.299 * r + 0.587 * g + 0.114 * b;
+        v = Math.min(255, Math.max(0, (v - 128) * 1.15 + 134));
+        d[i] = d[i+1] = d[i+2] = v;
+      } else if (cleanMode === 'bw_scan') {
+        let v = 0.299 * r + 0.587 * g + 0.114 * b;
+        v = v > 158 ? 255 : (v < 92 ? 12 : Math.min(255, Math.max(0, (v - 125) * 3.1 + 128)));
+        d[i] = d[i+1] = d[i+2] = v;
+      } else if (cleanMode === 'color_clean') {
+        d[i]   = Math.min(255, Math.max(0, (r - 122) * 1.10 + 132));
+        d[i+1] = Math.min(255, Math.max(0, (g - 122) * 1.10 + 132));
+        d[i+2] = Math.min(255, Math.max(0, (b - 122) * 1.10 + 132));
+      } else if (cleanMode === 'dark_mode_fix') {
+        // Hue-preserving lightness flip preview for dark-mode screenshots
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        const sat = mx - mn;
+        if (sat < 36) {
+          let v = 255 - (0.299 * r + 0.587 * g + 0.114 * b);
+          v = Math.min(255, Math.max(0, (v - 24) * (255 / 212)));
+          d[i] = d[i+1] = d[i+2] = v;
+        }
+      }
     }
     ctx.putImageData(imgData, 0, 0);
   } catch (e) {}
 }
-function drawCutRect(ctx, x, y, w, h, dashed) { ctx.save(); ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.2; if (dashed) ctx.setLineDash([4, 3]); ctx.strokeRect(x, y, w, h); ctx.restore(); }
+
+function drawCutRect(ctx, x, y, w, h, dashed) {
+  ctx.save();
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1.2;
+  if (dashed) ctx.setLineDash([4, 3]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
 function updateSummaryUI() {
-  const lo = findLayoutObj(state.printType), cmLbl = CLEAN_LABELS[state.cleanMode] || state.cleanMode;
+  const lo = findLayoutObj(state.printType);
+  const cmLbl = CLEAN_LABELS[state.cleanMode] || state.cleanMode;
   const dupLbl = state.duplex === 'both' ? '📑 Both Sides (Duplex)' : '📄 1-Sided';
   const angTxt = state.globalRot ? ` • ↻${state.globalRot}°` : '';
-  const sheets = buildSheetGroups(), sheetCount = Math.max(1, sheets.length);
+  const sheets = buildSheetGroups();
+  const sheetCount = Math.max(1, sheets.length);
+
   document.getElementById('paperHint').textContent = lo.paper.replace('_', ' ');
-  document.getElementById('liveSpecPill').textContent = `${lo.title} • ${cmLbl}${angTxt} • ${state.copies}x • ${state.duplex === 'both' ? 'Both Sides' : '1-Sided'}`;
+  document.getElementById('liveSpecPill').textContent =
+    `${lo.title} • ${cmLbl}${angTxt} • ${state.copies}x • ${state.duplex === 'both' ? 'Both Sides' : '1-Sided'}`;
+
   const cropTxt = document.getElementById('autoCropChk').checked ? 'ON' : 'OFF';
+  const pdfIt = getPrimaryPdfItem();
+  const pgInfo = pdfIt
+    ? (state.pageRange ? `<b>Pages: ${escHtml(state.pageRange)}</b> (of ${pdfIt.pageCount || 1})` : `<b>All ${pdfIt.pageCount || 1} Pages</b>`)
+    : `<b>${state.items.length}</b>`;
   document.getElementById('orderSummaryBox').innerHTML =
-    `<b>📋 Print Order Summary:</b><br>• Files: <b>${state.items.length}</b> (${state.items.length ? sheetCount + ' sheet' + (sheetCount>1?'s':'') : 'no file yet'}) &nbsp;|&nbsp; Copies: <b>${state.copies}</b><br>• Layout: <b>${lo.title}</b> (${lo.paper.replace('_',' ')})<br>• Quality: <b>${cmLbl}</b> &nbsp;|&nbsp; Sides: <b>${dupLbl}</b><br>• Angle: <b>${state.globalRot}°</b> &nbsp;|&nbsp; Auto-Crop: <b>${cropTxt}</b>`;
+    `<b>📋 Print Order Summary:</b><br>` +
+    `• Files: <b>${state.items.length}</b> (${state.items.length ? sheetCount + ' sheet' + (sheetCount>1?'s':'') : 'no file yet'}) &nbsp;|&nbsp; Pages: ${pgInfo} &nbsp;|&nbsp; Copies: <b>${state.copies}</b><br>` +
+    `• Layout: <b>${lo.title}</b> (${lo.paper.replace('_',' ')})<br>` +
+    `• Quality: <b>${cmLbl}</b> &nbsp;|&nbsp; Sides: <b>${dupLbl}</b><br>` +
+    `• Angle: <b>${state.globalRot}°</b> &nbsp;|&nbsp; Auto-Crop: <b>${cropTxt}</b>`;
 }
+
 function renderPreview() {
   updateSummaryUI();
-  const canvas = document.getElementById('previewCanvas'), empty = document.getElementById('emptyPreview'), nav = document.getElementById('sheetNav');
+  const canvas = document.getElementById('previewCanvas');
+  const empty = document.getElementById('emptyPreview');
+  const nav = document.getElementById('sheetNav');
   const sheets = buildSheetGroups();
-  if (!sheets.length) { canvas.style.display = 'none'; empty.style.display = 'block'; nav.style.display = 'none'; return; }
-  empty.style.display = 'none'; canvas.style.display = 'block';
+
+  if (!sheets.length) {
+    canvas.style.display = 'none';
+    empty.style.display = 'block';
+    nav.style.display = 'none';
+    return;
+  }
+
+  empty.style.display = 'none';
+  canvas.style.display = 'block';
   if (state.sheetIdx >= sheets.length) state.sheetIdx = 0;
   nav.style.display = sheets.length > 1 ? 'flex' : 'none';
   document.getElementById('sheetCounter').textContent = `Sheet ${state.sheetIdx + 1} / ${sheets.length}`;
-  const group = sheets[state.sheetIdx], pt = state.printType;
-  let W = 360, H = 509;
+
+  const group = sheets[state.sheetIdx];
+  const pt = state.printType;
+
+  // Choose realistic sheet pixel aspect
+  let W = 360, H = 509; // A4 Portrait (210:297)
   if (pt === 'a4_landscape') { W = 480; H = 340; }
   else if (pt === 'passport_4x6_10' || pt === 'passport_4x6_8' || pt === 'joint_4x6_4' || pt === 'photo_4x6_full') { W = 450; H = 300; }
   else if (pt === 'pvc_card') { W = 440; H = 300; }
-  canvas.width = W; canvas.height = H;
+
+  canvas.width = W;
+  canvas.height = H;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = pt === 'pvc_card' ? '#e2e8f0' : '#ffffff'; ctx.fillRect(0, 0, W, H);
-  if (pt === 'a4_fit' || pt === 'a4_landscape') { const m = 20; drawItemInRect(ctx, group[0], m, m, W - m*2, H - m*2, 'fit'); }
-  else if (pt === 'a4_fill') { drawItemInRect(ctx, group[0], 0, 0, W, H, 'fill'); }
-  else if (pt === 'a4_2up') {
-    const m = 18, gap = 14, ch = (H - m*2 - gap) / 2, cw = W - m*2;
-    group.slice(0, 2).forEach((it, idx) => { const cy = m + idx * (ch + gap); drawItemInRect(ctx, it, m, cy, cw, ch, 'fit'); drawCutRect(ctx, m, cy, cw, ch, true); });
-    ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(10, H/2); ctx.lineTo(W-10, H/2); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = pt === 'pvc_card' ? '#e2e8f0' : '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+
+  if (pt === 'a4_fit' || pt === 'a4_landscape') {
+    const m = 20;
+    drawItemInRect(ctx, group[0], m, m, W - m*2, H - m*2, 'fit');
+  } else if (pt === 'a4_fill') {
+    drawItemInRect(ctx, group[0], 0, 0, W, H, 'fill');
+  } else if (pt === 'a4_2up') {
+    const m = 18, gap = 14;
+    const ch = (H - m*2 - gap) / 2, cw = W - m*2;
+    group.slice(0, 2).forEach((it, idx) => {
+      const cy = m + idx * (ch + gap);
+      drawItemInRect(ctx, it, m, cy, cw, ch, 'fit');
+      drawCutRect(ctx, m, cy, cw, ch, true);
+    });
+    ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(10, H/2); ctx.lineTo(W-10, H/2); ctx.stroke(); ctx.setLineDash([]);
   } else if (pt === 'a4_4up') {
-    const m = 16, gap = 12, cw = (W - m*2 - gap) / 2, ch = (H - m*2 - gap) / 2;
-    group.slice(0, 4).forEach((it, idx) => { const r = Math.floor(idx/2), c = idx%2, cx = m + c*(cw+gap), cy = m + r*(ch+gap); drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit'); drawCutRect(ctx, cx, cy, cw, ch, true); });
+    const m = 16, gap = 12;
+    const cw = (W - m*2 - gap) / 2, ch = (H - m*2 - gap) / 2;
+    group.slice(0, 4).forEach((it, idx) => {
+      const r = Math.floor(idx / 2), c = idx % 2;
+      const cx = m + c * (cw + gap), cy = m + r * (ch + gap);
+      drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit');
+      drawCutRect(ctx, cx, cy, cw, ch, true);
+    });
   } else if (pt === 'id_front_back_side') {
-    const cw = 147, ch = 93, gap = 18, sx = (W - (cw*2 + gap)) / 2, sy = 62;
-    group.slice(0, 2).forEach((it, idx) => { const cx = sx + idx*(cw+gap); drawItemInRect(ctx, it, cx, sy, cw, ch, 'fit'); drawCutRect(ctx, cx, sy, cw, ch, false); });
+    const cw = 147, ch = 93, gap = 18;
+    const sx = (W - (cw*2 + gap)) / 2, sy = 62;
+    group.slice(0, 2).forEach((it, idx) => {
+      const cx = sx + idx * (cw + gap);
+      drawItemInRect(ctx, it, cx, sy, cw, ch, 'fit');
+      drawCutRect(ctx, cx, sy, cw, ch, false);
+    });
   } else if (pt === 'id_front_back_top') {
-    const cw = 154, ch = 97, gap = 18, cx = (W - cw) / 2, sy = 42;
-    group.slice(0, 2).forEach((it, idx) => { const cy = sy + idx*(ch+gap); drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit'); drawCutRect(ctx, cx, cy, cw, ch, false); });
+    const cw = 154, ch = 97, gap = 18;
+    const cx = (W - cw) / 2, sy = 42;
+    group.slice(0, 2).forEach((it, idx) => {
+      const cy = sy + idx * (ch + gap);
+      drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit');
+      drawCutRect(ctx, cx, cy, cw, ch, false);
+    });
   } else if (pt === 'id_single') {
-    const cw = 154, ch = 97, cx = (W - cw) / 2, cy = 66; drawItemInRect(ctx, group[0], cx, cy, cw, ch, 'fit'); drawCutRect(ctx, cx, cy, cw, ch, false);
+    const cw = 154, ch = 97;
+    const cx = (W - cw) / 2, cy = 66;
+    drawItemInRect(ctx, group[0], cx, cy, cw, ch, 'fit');
+    drawCutRect(ctx, cx, cy, cw, ch, false);
   } else if (pt === 'id_4_grid' || pt === 'id_8_grid') {
-    const cols = 2, rows = pt === 'id_4_grid' ? 2 : 4, cw = 146, ch = 92;
-    const mx = (W - cols*cw)/(cols+1), my = (H - rows*ch)/(rows+1), total = cols*rows;
+    const cols = 2, rows = pt === 'id_4_grid' ? 2 : 4;
+    const cw = 146, ch = 92;
+    const mx = (W - cols * cw) / (cols + 1);
+    const my = (H - rows * ch) / (rows + 1);
+    const total = cols * rows;
     let expanded = [...group];
     if (expanded.length === 1) expanded = Array(total).fill(expanded[0]);
-    else if (expanded.length === 2) { expanded = []; for (let i = 0; i < total; i++) expanded.push(group[i % 2]); }
-    expanded.slice(0, total).forEach((it, idx) => { const r = Math.floor(idx/cols), c = idx%cols, cx = mx + c*(cw+mx), cy = my + r*(ch+my); drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit'); drawCutRect(ctx, cx, cy, cw, ch, false); });
+    else if (expanded.length === 2) {
+      expanded = [];
+      for (let i = 0; i < total; i++) expanded.push(group[i % 2]);
+    }
+    expanded.slice(0, total).forEach((it, idx) => {
+      const r = Math.floor(idx / cols), c = idx % cols;
+      const cx = mx + c * (cw + mx), cy = my + r * (ch + my);
+      drawItemInRect(ctx, it, cx, cy, cw, ch, 'fit');
+      drawCutRect(ctx, cx, cy, cw, ch, false);
+    });
   } else if (pt === 'pvc_card') {
-    const cw = 196, ch = 124, gap = 16, sx = (W - (cw*2 + gap))/2, sy = (H - ch)/2 + 8;
+    // Realistic Front + Back CR80 PVC Cards preview
+    const cw = 196, ch = 124, gap = 16;
+    const sx = (W - (cw*2 + gap)) / 2, sy = (H - ch) / 2 + 8;
     for (let idx = 0; idx < 2; idx++) {
-      const cx = sx + idx*(cw+gap); ctx.fillStyle = '#fff'; ctx.fillRect(cx, sy, cw, ch);
-      if (group[idx]) drawItemInRect(ctx, group[idx], cx, sy, cw, ch, 'fit');
-      else { ctx.fillStyle = '#64748b'; ctx.font = '700 11px system-ui'; ctx.textAlign = 'center'; ctx.fillText(idx===0?'FRONT PVC':'Auto Back / 2nd Photo', cx+cw/2, sy+ch/2); }
-      ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 2; ctx.strokeRect(cx, sy, cw, ch);
-      ctx.fillStyle = '#0f172a'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(idx===0?'💳 PVC FRONT (CR80 600 DPI)':'💳 PVC BACK (CR80 600 DPI)', cx+cw/2, sy-10);
+      const cx = sx + idx * (cw + gap);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(cx, sy, cw, ch);
+      if (group[idx]) {
+        drawItemInRect(ctx, group[idx], cx, sy, cw, ch, 'fit');
+      } else {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '700 11px system-ui';
+        ctx.textAlign = 'center';
+        ctx.fillText(idx === 0 ? 'FRONT PVC' : 'Auto Back / 2nd Photo', cx + cw/2, sy + ch/2);
+      }
+      ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 2;
+      ctx.strokeRect(cx, sy, cw, ch);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 11px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(idx === 0 ? '💳 PVC FRONT (CR80 600 DPI)' : '💳 PVC BACK (CR80 600 DPI)', cx + cw/2, sy - 10);
     }
   } else if (pt === 'passport_4x6_10' || pt === 'passport_4x6_8' || pt === 'joint_4x6_4') {
     let cols = 5, rows = 2, pw = 80, ph = 104, gx = 6, gy = 14;
     if (pt === 'passport_4x6_8') { cols = 4; rows = 2; pw = 98; ph = 126; gx = 10; gy = 14; }
     if (pt === 'joint_4x6_4')    { cols = 2; rows = 2; pw = 204; ph = 136; gx = 12; gy = 10; }
-    const gw = cols*pw + (cols-1)*gx, gh = rows*ph + (rows-1)*gy, sx = (W-gw)/2, sy = (H-gh)/2;
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const px = sx + c*(pw+gx), py = sy + r*(ph+gy); drawItemInRect(ctx, group[0], px, py, pw, ph, 'cover'); drawCutRect(ctx, px, py, pw, ph, false); }
+    const gw = cols * pw + (cols - 1) * gx;
+    const gh = rows * ph + (rows - 1) * gy;
+    const sx = (W - gw) / 2, sy = (H - gh) / 2;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const px = sx + c * (pw + gx), py = sy + r * (ph + gy);
+        drawItemInRect(ctx, group[0], px, py, pw, ph, 'cover');
+        drawCutRect(ctx, px, py, pw, ph, false);
+      }
+    }
   } else if (pt === 'photo_4x6_full') {
-    const m = 8; drawItemInRect(ctx, group[0], m, m, W - m*2, H - m*2, 'fit'); drawCutRect(ctx, m, m, W - m*2, H - m*2, false);
+    const m = 8;
+    drawItemInRect(ctx, group[0], m, m, W - m*2, H - m*2, 'fit');
+    drawCutRect(ctx, m, m, W - m*2, H - m*2, false);
   }
+
+  // Apply live B&W / Grayscale / Color Clean filter across preview sheet
   applyCanvasColorFilter(canvas, ctx, state.cleanMode);
-  ctx.fillStyle = 'rgba(15,23,42,0.72)'; ctx.fillRect(W - 86, H - 20, 82, 16);
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
+
+  // Subtle corner paper tag
+  ctx.fillStyle = 'rgba(15,23,42,0.72)';
+  ctx.fillRect(W - 86, H - 20, 82, 16);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 9px system-ui';
+  ctx.textAlign = 'center';
   ctx.fillText(findLayoutObj(pt).paper.replace('_', ' '), W - 45, H - 9);
 }
+
 function uploadFiles() {
-  const statusEl = document.getElementById('statusMsg'), btn = document.getElementById('submitBtn');
-  if (!state.items.length) { statusEl.style.color = '#dc2626'; statusEl.textContent = 'Pehle kam se kam 1 Photo ya PDF select karein!'; return; }
-  const lo = findLayoutObj(state.printType), fd = new FormData(), perFileRots = [];
-  for (const it of state.items) { fd.append('files', it.file, it.name); perFileRots.push(it.rot || 0); }
+  const statusEl = document.getElementById('statusMsg');
+  const btn = document.getElementById('submitBtn');
+  if (!state.items.length) {
+    statusEl.style.color = '#dc2626';
+    statusEl.textContent = 'Pehle kam se kam 1 Photo ya PDF select karein!';
+    return;
+  }
+
+  const lo = findLayoutObj(state.printType);
+  const fd = new FormData();
+  const perFileRots = [];
+  for (const it of state.items) {
+    fd.append('files', it.file, it.name);
+    perFileRots.push(it.rot || 0);
+  }
   fd.append('cust_name', document.getElementById('custName').value.trim());
   fd.append('cust_phone', document.getElementById('custPhone').value.trim());
   fd.append('cust_note', document.getElementById('custNote').value.trim());
@@ -658,37 +1354,87 @@ function uploadFiles() {
   fd.append('swap_order', '0');
   fd.append('copies', String(state.copies));
   fd.append('paper_size', lo.paper);
-  btn.disabled = true; btn.textContent = '⏳ Uploading...';
-  const pw = document.getElementById('progWrap'), pb = document.getElementById('progBar');
-  pw.style.display = 'block'; pb.style.width = '10%';
-  statusEl.style.color = '#2563eb'; statusEl.textContent = 'Files aur print settings counter par bheji ja rahi hain...';
+  fd.append('page_range', state.pageRange || '');
+  fd.append('pdf_total_pages', String(state.pdfTotalPages || 0));
+
+  btn.disabled = true;
+  btn.textContent = '⏳ Uploading...';
+  const pw = document.getElementById('progWrap');
+  const pb = document.getElementById('progBar');
+  pw.style.display = 'block';
+  pb.style.width = '10%';
+  statusEl.style.color = '#2563eb';
+  statusEl.textContent = 'Files aur print settings counter par bheji ja rahi hain...';
+
   const xhr = new XMLHttpRequest();
   xhr.open('POST', UPLOAD_ENDPOINT, true);
-  xhr.upload.onprogress = e => { if (e.lengthComputable) pb.style.width = Math.min(95, Math.round((e.loaded / e.total) * 100)) + '%'; };
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) {
+      const pct = Math.min(95, Math.round((e.loaded / e.total) * 100));
+      pb.style.width = pct + '%';
+    }
+  };
   xhr.onload = () => {
-    btn.disabled = false; btn.textContent = '🚀 Counter par Print Bhejein'; pb.style.width = '100%';
+    btn.disabled = false;
+    btn.textContent = '🚀 Counter par Print Bhejein';
+    pb.style.width = '100%';
     try {
       const data = JSON.parse(xhr.responseText || '{}');
       if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-        statusEl.textContent = ''; pw.style.display = 'none';
-        const tc = document.getElementById('tokenCard'); tc.style.display = 'block';
+        statusEl.textContent = '';
+        pw.style.display = 'none';
+        const tc = document.getElementById('tokenCard');
+        tc.style.display = 'block';
         document.getElementById('tokenNum').textContent = `TOKEN #${data.token}`;
-        document.getElementById('tokenSummary').innerHTML = `<b>${data.count || state.items.length} file(s)</b> uploaded!<br>` + escHtml(data.summary || `${lo.title} • ${CLEAN_LABELS[state.cleanMode]} • ${state.copies}x Copy`);
+        document.getElementById('tokenSummary').innerHTML =
+          `<b>${data.count || state.items.length} file(s)</b> uploaded!<br>` +
+          escHtml(data.summary || `${lo.title} • ${CLEAN_LABELS[state.cleanMode]} • ${state.copies}x Copy`);
         tc.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else { statusEl.style.color = '#dc2626'; statusEl.textContent = '❌ Error: ' + (data.error || 'Upload fail ho gaya.'); }
-    } catch (err) { statusEl.style.color = '#dc2626'; statusEl.textContent = '❌ Server response error.'; }
+      } else {
+        statusEl.style.color = '#dc2626';
+        statusEl.textContent = '❌ Error: ' + (data.error || 'Upload fail ho gaya.');
+      }
+    } catch (err) {
+      statusEl.style.color = '#dc2626';
+      statusEl.textContent = '❌ Server response error. Dobara try karein.';
+    }
   };
-  xhr.onerror = () => { btn.disabled = false; btn.textContent = '🚀 Counter par Print Bhejein'; pw.style.display = 'none'; statusEl.style.color = '#dc2626'; statusEl.textContent = '❌ Network error!'; };
+  xhr.onerror = () => {
+    btn.disabled = false;
+    btn.textContent = '🚀 Counter par Print Bhejein';
+    pw.style.display = 'none';
+    statusEl.style.color = '#dc2626';
+    statusEl.textContent = '❌ Network error! Internet / Wi-Fi check karein.';
+  };
   xhr.send(fd);
 }
+
 function resetForNewOrder() {
-  for (const it of state.items) { if (it.thumbUrl) { try { URL.revokeObjectURL(it.thumbUrl); } catch(e) {} } }
-  state.items = []; state.globalRot = 0; state.copies = 1; state.sheetIdx = 0;
-  document.getElementById('copiesVal').value = 1; document.getElementById('angleBadgeBtn').textContent = 'Angle: 0°';
-  document.getElementById('custNote').value = ''; document.getElementById('tokenCard').style.display = 'none';
-  document.getElementById('statusMsg').textContent = ''; renderFileList(); renderPreview(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  for (const it of state.items) {
+    if (it.thumbUrl) { try { URL.revokeObjectURL(it.thumbUrl); } catch(e) {} }
+  }
+  state.items = [];
+  state.globalRot = 0;
+  state.copies = 1;
+  state.sheetIdx = 0;
+  state.pageRange = '';
+  state.pdfTotalPages = 0;
+  state.pdfPreset = 'all';
+  document.getElementById('pdfRangeInp').value = '';
+  document.getElementById('copiesVal').value = 1;
+  document.getElementById('angleBadgeBtn').textContent = 'Angle: 0°';
+  document.getElementById('custNote').value = '';
+  document.getElementById('tokenCard').style.display = 'none';
+  document.getElementById('statusMsg').textContent = '';
+  renderFileList();
+  renderPdfPicker();
+  renderPreview();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
-renderLayoutCards(); renderPreview();
+
+// Initial render
+renderLayoutCards();
+renderPreview();
 </script>
 </body>
 </html>
@@ -712,12 +1458,13 @@ def _render_relay_portal(system_id, shop_name, shop_address, shop_phone, is_onli
     page = page.replace("__STATUS_TEXT__", _html.escape(status_txt))
     page = page.replace("__PHONE_BADGE__", phone_badge)
     page = page.replace("__UPLOAD_ENDPOINT__", f"/upload/{_html.escape(system_id)}")
+    page = page.replace("__PDF_PREVIEW_ENDPOINT__", "")
     return page
 
 
 @app.route("/health", methods=["GET"])
 def health():
-    return jsonify({"ok": True, "shops": len(_SHOPS), "version": "2.3", "ts": int(time.time())})
+    return jsonify({"ok": True, "shops": len(_SHOPS), "version": "2.3.2", "ts": int(time.time())})
 
 
 @app.route("/", methods=["GET"])
