@@ -360,6 +360,24 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   .pdf-pg-card.sel .pg-chk { background: #16a34a; color: #fff; }
   .pdf-range-row { display: flex; align-items: center; gap: 6px; }
   .pdf-range-row label { font-size: 0.73rem; font-weight: 800; color: #1e3a8a; white-space: nowrap; }
+
+  /* Shop Social Media & Customer Connect Card inside Token Receipt */
+  .social-box { margin: 12px 0 6px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 11px 10px; text-align: center; }
+  .social-hdr { font-size: 0.82rem; font-weight: 800; color: #0f172a; }
+  .social-sub { font-size: 0.71rem; color: #475569; margin: 2px 0 9px; line-height: 1.35; }
+  .social-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .soc-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 9px 8px; border-radius: 9px; text-decoration: none; font-size: 0.77rem; font-weight: 800; color: #ffffff !important; box-shadow: 0 2px 6px rgba(15,23,42,0.14); transition: transform 0.12s; }
+  .soc-btn:active { transform: scale(0.97); }
+  .soc-wa { background: linear-gradient(135deg, #22c55e, #15803d); }
+  .soc-ig { background: linear-gradient(135deg, #ec4899, #9333ea, #f97316); }
+  .soc-fb { background: linear-gradient(135deg, #2563eb, #1d4ed8); }
+  .soc-yt { background: linear-gradient(135deg, #ef4444, #b91c1c); }
+  .soc-tg { background: linear-gradient(135deg, #38bdf8, #0284c7); }
+  .soc-mp { background: linear-gradient(135deg, #14b8a6, #0f766e); }
+  .soc-wb { background: linear-gradient(135deg, #6366f1, #4338ca); }
+  .soc-cl { background: linear-gradient(135deg, #475569, #1e293b); }
+  .footer-soc { margin-top: 7px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .footer-soc a { font-size: 0.71rem; font-weight: 700; color: #1d4ed8; text-decoration: none; background: #ffffff; border: 1px solid #cbd5e1; padding: 3px 9px; border-radius: 999px; }
 </style>
 </head>
 <body>
@@ -522,6 +540,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
       <div class="tk-num" id="tokenNum">TOKEN #---</div>
       <div class="tk-sum" id="tokenSummary"></div>
       <div style="font-size:0.76rem;color:#334155;">Counter par apna <b>Token Number</b> batayein — aapki file auto-format ho chuki hai!</div>
+      __SOCIAL_TOKEN_BLOCK__
       <button type="button" class="new-btn" onclick="resetForNewOrder()">➕ Naya Document Upload Karein</button>
     </div>
   </div>
@@ -529,6 +548,7 @@ MOBILE_UPLOAD_HTML = r"""<!DOCTYPE html>
   <div class="footer">
     🔒 100% Private Direct Print • Sabhi files 1 ghante mein auto-delete ho jaati hain.<br>
     __SHOP_ADDRESS__
+    __SOCIAL_FOOTER_LINKS__
   </div>
 </div>
 
@@ -1441,7 +1461,71 @@ renderPreview();
 """
 
 
-def _render_relay_portal(system_id, shop_name, shop_address, shop_phone, is_online):
+def _sanitize_social_links(raw_links, shop_phone=""):
+    out = {}
+    if isinstance(raw_links, dict):
+        for k in ("whatsapp", "instagram", "facebook", "youtube", "telegram", "maps", "website", "call"):
+            v = str(raw_links.get(k, "") or "").strip()
+            low = v.lower()
+            if v and low.startswith(("https://", "http://", "tel:")):
+                out[k] = v[:260]
+    digits = re.sub(r"\D+", "", str(shop_phone or ""))
+    if "whatsapp" not in out and len(digits) == 10:
+        out["whatsapp"] = f"https://wa.me/91{digits}"
+    if "call" not in out and len(digits) == 10:
+        out["call"] = f"tel:+91{digits}"
+    return out
+
+
+def _build_social_blocks(social_links, shop_name="", social_tagline=""):
+    if not isinstance(social_links, dict) or not social_links:
+        return "", ""
+
+    def _wa_lbl(url):
+        low = url.lower()
+        if "channel" in low:
+            return "📢 WhatsApp Channel"
+        if "chat.whatsapp.com" in low:
+            return "👥 WhatsApp Group"
+        return "💬 WhatsApp Chat"
+
+    specs = [
+        ("whatsapp", _wa_lbl, "soc-wa"),
+        ("instagram", lambda _u: "📸 Instagram", "soc-ig"),
+        ("facebook", lambda _u: "👍 Facebook", "soc-fb"),
+        ("youtube", lambda _u: "▶ YouTube", "soc-yt"),
+        ("telegram", lambda _u: "✈ Telegram", "soc-tg"),
+        ("maps", lambda _u: "⭐ Google Maps / Review", "soc-mp"),
+        ("website", lambda _u: "🌐 Website", "soc-wb"),
+        ("call", lambda _u: "📞 Call Shop", "soc-cl"),
+    ]
+    btns, foot = [], []
+    for key, lfn, cls in specs:
+        href = str(social_links.get(key, "") or "").strip()
+        if not href or not href.lower().startswith(("https://", "http://", "tel:")):
+            continue
+        lbl = lfn(href)
+        sh = _html.escape(href, quote=True)
+        sl = _html.escape(lbl)
+        tattr = '' if href.lower().startswith("tel:") else ' target="_blank" rel="noopener noreferrer"'
+        btns.append(f'<a class="soc-btn {cls}" href="{sh}"{tattr}>{sl}</a>')
+        foot.append(f'<a href="{sh}"{tattr}>{sl}</a>')
+    if not btns:
+        return "", ""
+    se = _html.escape(str(shop_name or "Shop"))
+    te = _html.escape(str(social_tagline or "Humse judein — Exam Alerts, Form Updates & Offers ke liye!"))
+    gx = ' style="grid-template-columns:1fr;"' if len(btns) == 1 else ""
+    tok_h = (
+        f'<div class="social-box" id="socialConnectBox">'
+        f'<div class="social-hdr">🤝 {se} se Connect Karein</div>'
+        f'<div class="social-sub">{te}</div>'
+        f'<div class="social-grid"{gx}>{"".join(btns)}</div>'
+        f'</div>'
+    )
+    return tok_h, f'<div class="footer-soc">{"".join(foot)}</div>'
+
+
+def _render_relay_portal(system_id, shop_name, shop_address, shop_phone, is_online, social_links=None, social_tagline=""):
     phone_badge = ""
     if str(shop_phone or "").strip():
         phone_badge = f'<span class="pill-badge">📞 {_html.escape(str(shop_phone).strip())}</span>'
@@ -1450,6 +1534,9 @@ def _render_relay_portal(system_id, shop_name, shop_address, shop_phone, is_onli
         if is_online
         else f"Counter Queued ({system_id}) — PC khulte hi print aa jayega"
     )
+    clean_soc = _sanitize_social_links(social_links or {}, shop_phone=shop_phone)
+    tok_soc, foot_soc = _build_social_blocks(clean_soc, shop_name=shop_name, social_tagline=social_tagline)
+
     page = MOBILE_UPLOAD_HTML
     page = page.replace("__SHOP_NAME__", _html.escape(str(shop_name or "CSC / e-Mitra Print Center")))
     page = page.replace("__SHOP_TAGLINE__", _html.escape(str(shop_address or "Direct Self-Service Print Counter")))
@@ -1459,12 +1546,14 @@ def _render_relay_portal(system_id, shop_name, shop_address, shop_phone, is_onli
     page = page.replace("__PHONE_BADGE__", phone_badge)
     page = page.replace("__UPLOAD_ENDPOINT__", f"/upload/{_html.escape(system_id)}")
     page = page.replace("__PDF_PREVIEW_ENDPOINT__", "")
+    page = page.replace("__SOCIAL_TOKEN_BLOCK__", tok_soc)
+    page = page.replace("__SOCIAL_FOOTER_LINKS__", foot_soc)
     return page
 
 
 @app.route("/health", methods=["GET"])
 def health():
-    return jsonify({"ok": True, "shops": len(_SHOPS), "version": "2.3.2", "ts": int(time.time())})
+    return jsonify({"ok": True, "shops": len(_SHOPS), "version": "2.3.3", "ts": int(time.time())})
 
 
 @app.route("/", methods=["GET"])
@@ -1491,6 +1580,8 @@ def api_heartbeat():
         rec["shop_phone"] = str(data.get("shop_phone") or "")[:20]
         rec["auto_del_mins"] = int(data.get("auto_del_mins", 60) or 60)
         rec["tunnel_url"] = str(data.get("tunnel_url") or "").strip().rstrip("/")
+        rec["social_links"] = _sanitize_social_links(data.get("social_links") or {}, shop_phone=rec["shop_phone"])
+        rec["social_tagline"] = str(data.get("social_tagline") or "")[:160]
         rec["last_seen"] = time.time()
         _SHOPS[sid] = rec
         _save_registry()
@@ -1521,6 +1612,8 @@ def static_shop_entry(system_id):
         shop_address=shop.get("shop_address") or "Direct Document Counter",
         shop_phone=shop.get("shop_phone") or "",
         is_online=is_online,
+        social_links=shop.get("social_links") or {},
+        social_tagline=shop.get("social_tagline") or "",
     )
 
 
